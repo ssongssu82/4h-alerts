@@ -288,17 +288,46 @@ def scan(now=None, fetcher=fetch, send=notify):
     log(f"checked {ok}/{len(MARKETS)} markets, {len(found)} new signals")
 
 
+def test():
+    """Send the most recent real engulfing (any market, any version) as an example."""
+    now = dt.datetime.now(CT) - dt.timedelta(minutes=DATA_DELAY_MIN)
+    best = None
+    for name, sym in MARKETS.items():
+        try:
+            bars = fetch(sym)
+        except Exception as e:
+            log(name, "fetch failed:", e)
+            continue
+        for k in range(VERSIONS):
+            gs = build(bars, k, now)
+            for i in range(1, len(gs)):
+                side = engulf(gs[i - 1], gs[i])
+                if side and (best is None or gs[i]["e"] > best[3][best[4]]["e"]):
+                    best = (name, k, side, gs, i)
+    if not best:
+        notify("4H alerts test", "No engulfing found in the last 15 days.", "warning", "default")
+        return
+    name, k, side, gs, i = best
+    p, g = gs[i - 1], gs[i]
+    end = g["e"] + BAR
+    if side == "bull":
+        how = f"Swept prior low {fmt(p['l'])} (to {fmt(g['l'])}), closed above prior body {fmt(max(p['o'], p['c']))}"
+    else:
+        how = f"Swept prior high {fmt(p['h'])} (to {fmt(g['h'])}), closed below prior body {fmt(min(p['o'], p['c']))}"
+    title = f"TEST {'▲' if side == 'bull' else '▼'} {name} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
+    msg = (f"4h {vname(k)} version (latest real signal)\n"
+           f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n" + how)
+    try:
+        png = draw_png(name, k, gs, i, side, p)
+    except Exception as e:
+        log("test chart failed:", e)
+        png = None
+    notify(title, msg, "white_check_mark", "default", chart_url(name), png, f"{name}_test.png")
+    print("Test notification sent:", title, "|", msg.replace("\n", " | "))
+
+
 if __name__ == "__main__":
     if "--test" in sys.argv:
-        try:
-            now = dt.datetime.now(CT) - dt.timedelta(minutes=DATA_DELAY_MIN)
-            gs = build(fetch(MARKETS["MNQ"]), 0, now)
-            png = draw_png("MNQ", 0, gs, len(gs) - 1, None, None)
-        except Exception as e:
-            log("test chart failed:", e)
-            png = None
-        notify("4H alerts are set up", "Example: MNQ 4h 17:00 version. Real alerts show the signal's own version with the candle marked.",
-               "white_check_mark", "default", chart_url("MNQ"), png, "MNQ_test.png")
-        print("Test notification sent.")
+        test()
     else:
         scan()
