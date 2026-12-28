@@ -22,6 +22,7 @@ jobs:
         run: python3 alert_scanner.py --test
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TEST_MARKET: MGC   # market for the test alert: MES, MNQ, M2K, MCL or MGC
       - name: Scan markets
         run: python3 alert_scanner.py
         env:
