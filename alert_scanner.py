@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """4H offset engulfing alerts.
 
-Every hour, reads 1-hour futures candles, rebuilds the 4 versions of the
-4-hour chart (starting 17:00, 18:00, 19:00 and 20:00 Central), and sends a
+Every 30 minutes, reads 30-minute futures candles, rebuilds the 8 versions of
+the 4-hour chart (starting 17:00, 17:30, 18:00 ... 20:30 Central), and sends a
 phone notification (ntfy app) when a just-closed 4h candle is an engulfing.
 
 No extra packages needed. Run with --test to send a test notification.
@@ -39,7 +39,7 @@ def log(*a):
 
 def fetch(sym):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
-           + urllib.parse.quote(sym) + "?interval=60m&range=15d")
+           + urllib.parse.quote(sym) + "?interval=30m&range=15d")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as r:
         js = json.load(r)
@@ -50,7 +50,7 @@ def fetch(sym):
         o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
         if None in (o, h, l, c):
             continue
-        t = dt.datetime.fromtimestamp(ts, CT).replace(minute=0, second=0, microsecond=0)
+        t = dt.datetime.fromtimestamp(ts, CT).replace(minute=t_min(ts), second=0, microsecond=0)
         if t in bars:  # merge if two pieces land in the same hour
             b = bars[t]
             b["h"], b["l"], b["c"] = max(b["h"], h), min(b["l"], l), c
@@ -59,16 +59,30 @@ def fetch(sym):
     return [bars[k] for k in sorted(bars)]
 
 
+VERSIONS = 8          # 4h candles starting every 30 min from 17:00 to 20:30 CT
+BAR = dt.timedelta(minutes=30)
+
+
+def t_min(ts):
+    m = dt.datetime.fromtimestamp(ts, CT).minute
+    return 0 if m < 30 else 30
+
+
+def vname(k):
+    m = 17 * 60 + 30 * k
+    return f"{m // 60}:{m % 60:02d}"
+
+
 def group_key(t, k):
-    """Trading session (starts 17:00 CT) and 4h slot for version k (0..3)."""
+    """Trading session (starts 17:00 CT) and 4h slot for version k (0..7)."""
     sess = (t + dt.timedelta(hours=7)).date()
-    hs = (t.hour - 17) % 24
-    return sess, (hs - k) // 4          # slot -1 = the short piece at the open
+    ms = ((t.hour - 17) % 24) * 60 + t.minute     # minutes since 17:00
+    return sess, (ms - 30 * k) // 240             # slot -1 = the short piece at the open
 
 
 def group_end(sess, slot, k):
     start = dt.datetime(sess.year, sess.month, sess.day, 17, tzinfo=CT) - dt.timedelta(days=1)
-    end = start + dt.timedelta(hours=k if slot < 0 else k + 4 * (slot + 1))
+    end = start + dt.timedelta(minutes=30 * k if slot < 0 else 30 * k + 240 * (slot + 1))
     close = dt.datetime(sess.year, sess.month, sess.day, 16, tzinfo=CT)
     return min(end, close)
 
@@ -76,7 +90,7 @@ def group_end(sess, slot, k):
 def build(bars, k, now):
     groups = []
     for b in bars:
-        if b["t"] + dt.timedelta(hours=1) > now:   # hour not finished yet
+        if b["t"] + BAR > now:   # 30-min candle not finished yet
             break
         key = group_key(b["t"], k)
         if groups and groups[-1]["key"] == key:
@@ -144,14 +158,14 @@ def scan(now=None, fetcher=fetch, send=notify):
         except Exception as e:
             log(name, "fetch failed:", e)
             continue
-        for k in range(4):
+        for k in range(VERSIONS):
             gs = build(bars, k, now)
             for p, g in zip(gs, gs[1:]):
                 hit = engulf(p, g)
                 if not hit:
                     continue
-                end = g["e"] + dt.timedelta(hours=1)
-                key = f"{name}|{k}|{g['s'].isoformat()}"
+                end = g["e"] + BAR
+                key = f"{name}|{vname(k)}|{g['s'].isoformat()}"
                 if key in sent or now - end > dt.timedelta(hours=ALERT_WINDOW_H):
                     continue
                 side = hit
@@ -161,7 +175,7 @@ def scan(now=None, fetcher=fetch, send=notify):
                     how = f"Swept prior low {fmt(p['l'])} (to {fmt(g['l'])}), closed above prior body {fmt(max(p['o'], p['c']))}"
                 else:
                     how = f"Swept prior high {fmt(p['h'])} (to {fmt(g['h'])}), closed below prior body {fmt(min(p['o'], p['c']))}"
-                msg = (f"4h {17 + k}:00 version\n"
+                msg = (f"4h {vname(k)} version\n"
                        f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n"
                        + how)
                 found.append((key, title, msg, side))
@@ -188,7 +202,7 @@ def scan(now=None, fetcher=fetch, send=notify):
 
 if __name__ == "__main__":
     if "--test" in sys.argv:
-        notify("4H alerts are set up", "You'll get a notification here when a 4h engulfing closes on any of the 4 versions.", "white_check_mark", "default")
+        notify("4H alerts are set up", "You'll get a notification here when a 4h engulfing closes on any of the 8 versions.", "white_check_mark", "default")
         print("Test notification sent.")
     else:
         scan()
