@@ -9,7 +9,10 @@ No extra packages needed. Run with --test to send a test notification.
 """
 import datetime as dt
 import json
+import base64
+import io
 import os
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -23,6 +26,10 @@ MARKETS = {                          # your symbol : Yahoo symbol
     "M2K": "M2K=F",   # Micro Russell 2000
     "MCL": "MCL=F",   # Micro Crude Oil
     "MGC": "MGC=F",   # Micro Gold
+}
+CHARTS = {                           # tapping an alert opens this TradingView chart (30 min)
+    "MES": "CME_MINI:MES1!", "MNQ": "CME_MINI:MNQ1!", "M2K": "CME_MINI:M2K1!",
+    "MCL": "NYMEX:MCL1!", "MGC": "COMEX:MGC1!",
 }
 DATA_DELAY_MIN = 12  # Yahoo futures data is ~10 min delayed
 ALERT_WINDOW_H = 6   # only alert on 4h candles that closed in the last 6 hours
@@ -121,9 +128,86 @@ def fmt(v):
     return f"{v:.5f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.2f}"
 
 
-def notify(title, msg, tags="chart_with_upwards_trend", prio="high"):
+def chart_url(name):
+    sym = CHARTS.get(name)
+    if not sym:
+        return None
+    return "https://www.tradingview.com/chart/?symbol=" + urllib.parse.quote(sym) + "&interval=30"
+
+
+def plt_mod():
+    try:
+        import matplotlib
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--break-system-packages", "matplotlib"], check=False)
+        import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
+
+
+def draw_png(name, k, gs, i, side, p):
+    """Picture of this 4h version: last ~36 candles, signal candle marked."""
+    plt = plt_mod()
+    view = gs[max(0, i - 33): i + 1]
+    fig, ax = plt.subplots(figsize=(8, 4.5), dpi=110)
+    fig.patch.set_facecolor("#111418"); ax.set_facecolor("#111418")
+    for x, g in enumerate(view):
+        up = g["c"] >= g["o"]
+        col = "#26a69a" if up else "#ef5350"
+        ax.vlines(x, g["l"], g["h"], color=col, linewidth=1)
+        lo, hi = min(g["o"], g["c"]), max(g["o"], g["c"])
+        ax.add_patch(plt.Rectangle((x - 0.32, lo), 0.64, max(hi - lo, (g["h"] - g["l"]) * 0.01 + 1e-9),
+                                   color=col, ec="white" if g is gs[i] else col, lw=1.5 if g is gs[i] else 0))
+    xs = len(view) - 1
+    g = gs[i]
+    if side is None:
+        p = None
+    lvl = None if p is None else p["l"] if side == "bull" else p["h"]
+    if p is not None:
+        body = max(p["o"], p["c"]) if side == "bull" else min(p["o"], p["c"])
+        ax.hlines([lvl], xs - 1.5, xs + 0.6, colors="#ffca28", linestyles="dashed", linewidth=1)
+        ax.hlines([body], xs - 1.5, xs + 0.6, colors="#90caf9", linestyles="dotted", linewidth=1)
+    if side == "bull":
+        ax.annotate("▲", (xs, g["l"]), xytext=(0, -16), textcoords="offset points", ha="center", color="#26a69a", fontsize=14)
+    elif side == "bear":
+        ax.annotate("▼", (xs, g["h"]), xytext=(0, 6), textcoords="offset points", ha="center", color="#ef5350", fontsize=14)
+    ticks = list(range(0, len(view), max(1, len(view) // 6)))
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([view[t]["s"].strftime("%a %H:%M") for t in ticks], color="#aaa", fontsize=8)
+    ax.tick_params(axis="y", colors="#aaa", labelsize=8)
+    ax.yaxis.tick_right()
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.set_axisbelow(True)
+    ax.grid(color="#222", linewidth=0.6)
+    ax.set_xlim(-1, len(view) + 0.5)
+    ax.set_title(f"{name} · 4h {vname(k)} version (Central) · yellow = swept level, blue = prior body",
+                 color="#ddd", fontsize=9, loc="left")
+    buf = io.BytesIO()
+    fig.tight_layout(); fig.savefig(buf, format="png", facecolor=fig.get_facecolor()); plt.close(fig)
+    return buf.getvalue()
+
+
+def hdr(text):
+    return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode() + "?="
+
+
+def notify(title, msg, tags="chart_with_upwards_trend", prio="high", click=None, png=None, fname="chart.png"):
+    if png:
+        headers = {"Title": hdr(title), "Message": hdr(msg), "Tags": tags,
+                   "Priority": "4" if prio == "high" else "3", "Filename": fname}
+        if click:
+            headers["Actions"] = "view, Open TradingView, " + click
+        req = urllib.request.Request("https://ntfy.sh/" + NTFY_TOPIC, data=png, headers=headers, method="PUT")
+        urllib.request.urlopen(req, timeout=30).read()
+        return
+
     body = {"topic": NTFY_TOPIC, "title": title, "message": msg,
             "tags": [tags], "priority": 4 if prio == "high" else 3}
+    if click:
+        body["click"] = click
+        body["actions"] = [{"action": "view", "label": "Open chart", "url": click}]
     req = urllib.request.Request("https://ntfy.sh/", data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     urllib.request.urlopen(req, timeout=20).read()
@@ -160,7 +244,8 @@ def scan(now=None, fetcher=fetch, send=notify):
             continue
         for k in range(VERSIONS):
             gs = build(bars, k, now)
-            for p, g in zip(gs, gs[1:]):
+            for i in range(1, len(gs)):
+                p, g = gs[i - 1], gs[i]
                 hit = engulf(p, g)
                 if not hit:
                     continue
@@ -178,10 +263,16 @@ def scan(now=None, fetcher=fetch, send=notify):
                 msg = (f"4h {vname(k)} version\n"
                        f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n"
                        + how)
-                found.append((key, title, msg, side))
-    for key, title, msg, side in found:
+                found.append((key, title, msg, side, name, k, gs, i, p))
+    for key, title, msg, side, name, k, gs, i, p in found:
         try:
-            send(title, msg, "green_circle" if side == "bull" else "red_circle")
+            try:
+                png = draw_png(name, k, gs, i, side, p)
+            except Exception as e:
+                log("chart failed:", e)
+                png = None
+            send(title, msg, "green_circle" if side == "bull" else "red_circle", "high", chart_url(name),
+                 png, f"{name}_{vname(k).replace(':', '')}.png")
             sent.add(key)
             st["sent"].append(key)
             log("SENT", title, "|", msg.replace("\n", " | "))
@@ -202,7 +293,15 @@ def scan(now=None, fetcher=fetch, send=notify):
 
 if __name__ == "__main__":
     if "--test" in sys.argv:
-        notify("4H alerts are set up", "You'll get a notification here when a 4h engulfing closes on any of the 8 versions.", "white_check_mark", "default")
+        try:
+            now = dt.datetime.now(CT) - dt.timedelta(minutes=DATA_DELAY_MIN)
+            gs = build(fetch(MARKETS["MNQ"]), 0, now)
+            png = draw_png("MNQ", 0, gs, len(gs) - 1, None, None)
+        except Exception as e:
+            log("test chart failed:", e)
+            png = None
+        notify("4H alerts are set up", "Example: MNQ 4h 17:00 version. Real alerts show the signal's own version with the candle marked.",
+               "white_check_mark", "default", chart_url("MNQ"), png, "MNQ_test.png")
         print("Test notification sent.")
     else:
         scan()
