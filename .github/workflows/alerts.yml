@@ -1,7 +1,7 @@
 name: 4H alerts
 on:
   schedule:
-    - cron: "14 * * * 0-5"   # every hour at :14 (UTC), Sunday to Friday
+    - cron: "14,44 * * * 0-5"   # every 30 min at :14 and :44 (UTC), Sunday to Friday
   workflow_dispatch:          # "Run workflow" button = test notification + scan
 permissions:
   contents: write
