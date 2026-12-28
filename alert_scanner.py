@@ -24,7 +24,6 @@ MARKETS = {                          # your symbol : Yahoo symbol
     "MCL": "MCL=F",   # Micro Crude Oil
     "MGC": "MGC=F",   # Micro Gold
 }
-LOOSE = False      # True = also alert when only the close goes past the prior open
 DATA_DELAY_MIN = 12  # Yahoo futures data is ~10 min delayed
 ALERT_WINDOW_H = 6   # only alert on 4h candles that closed in the last 6 hours
 # -------------------------------------------------------------------------
@@ -93,16 +92,14 @@ def build(bars, k, now):
 
 
 def engulf(p, g):
-    if p["c"] < p["o"] and g["c"] > g["o"]:
-        if g["c"] >= p["o"] and g["o"] <= p["c"]:
-            return "bull", "strict"
-        if LOOSE and g["c"] > p["o"]:
-            return "bull", "loose"
-    if p["c"] > p["o"] and g["c"] < g["o"]:
-        if g["c"] <= p["o"] and g["o"] >= p["c"]:
-            return "bear", "strict"
-        if LOOSE and g["c"] < p["o"]:
-            return "bear", "loose"
+    """Chris's rule. Bullish: sweeps the prior candle's low and closes above
+    the prior candle's body. Bearish: sweeps the prior high and closes below
+    the prior body. The prior candle can be either colour."""
+    body_top, body_bot = max(p["o"], p["c"]), min(p["o"], p["c"])
+    if g["l"] < p["l"] and g["c"] > body_top:
+        return "bull"
+    if g["h"] > p["h"] and g["c"] < body_bot:
+        return "bear"
     return None
 
 
@@ -157,12 +154,16 @@ def scan(now=None, fetcher=fetch, send=notify):
                 key = f"{name}|{k}|{g['s'].isoformat()}"
                 if key in sent or now - end > dt.timedelta(hours=ALERT_WINDOW_H):
                     continue
-                side, kind = hit
+                side = hit
                 arrow = "▲" if side == "bull" else "▼"
                 title = f"{arrow} {name} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
-                msg = (f"4h {17 + k}:00 version{' (loose)' if kind == 'loose' else ''}\n"
+                if side == "bull":
+                    how = f"Swept prior low {fmt(p['l'])} (to {fmt(g['l'])}), closed above prior body {fmt(max(p['o'], p['c']))}"
+                else:
+                    how = f"Swept prior high {fmt(p['h'])} (to {fmt(g['h'])}), closed below prior body {fmt(min(p['o'], p['c']))}"
+                msg = (f"4h {17 + k}:00 version\n"
                        f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n"
-                       f"Prior open {fmt(p['o'])} · H {fmt(g['h'])} L {fmt(g['l'])}")
+                       + how)
                 found.append((key, title, msg, side))
     for key, title, msg, side in found:
         try:
