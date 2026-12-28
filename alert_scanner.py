@@ -27,6 +27,10 @@ MARKETS = {                          # your symbol : Yahoo symbol
     "MCL": "MCL=F",   # Micro Crude Oil
     "MGC": "MGC=F",   # Micro Gold
 }
+NAMES = {                            # full names used in the alerts
+    "MES": "Micro S&P 500", "MNQ": "Micro Nasdaq-100", "M2K": "Micro Russell 2000",
+    "MCL": "Micro Crude Oil", "MGC": "Micro Gold",
+}
 DATA_DELAY_MIN = 12  # Yahoo futures data is ~10 min delayed
 ALERT_WINDOW_H = 6   # only alert on 4h candles that closed in the last 6 hours
 # -------------------------------------------------------------------------
@@ -179,7 +183,7 @@ def draw_png(name, k, gs, i, side, p):
     ax.set_axisbelow(True)
     ax.grid(color="#222", linewidth=0.6)
     ax.set_xlim(-1, len(view) + 0.5)
-    ax.set_title(f"{name} · 4h {vname(k)} version (Central) · yellow = swept level, blue = prior body",
+    ax.set_title(f"{NAMES.get(name, name)} · 4h {vname(k)} version (Central) · yellow = swept level, blue = prior body",
                  color="#ddd", fontsize=9, loc="left")
     buf = io.BytesIO()
     fig.tight_layout(); fig.savefig(buf, format="png", facecolor=fig.get_facecolor()); plt.close(fig)
@@ -252,7 +256,7 @@ def scan(now=None, fetcher=fetch, send=notify):
                     continue
                 side = hit
                 arrow = "▲" if side == "bull" else "▼"
-                title = f"{arrow} {name} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
+                title = f"{arrow} {NAMES.get(name, name)} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
                 if side == "bull":
                     how = f"Swept prior low {fmt(p['l'])} (to {fmt(g['l'])}), closed above prior body {fmt(max(p['o'], p['c']))}"
                 else:
@@ -316,7 +320,7 @@ def test(only=None):
         how = f"Swept prior low {fmt(p['l'])} (to {fmt(g['l'])}), closed above prior body {fmt(max(p['o'], p['c']))}"
     else:
         how = f"Swept prior high {fmt(p['h'])} (to {fmt(g['h'])}), closed below prior body {fmt(min(p['o'], p['c']))}"
-    title = f"TEST {'▲' if side == 'bull' else '▼'} {name} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
+    title = f"TEST {'▲' if side == 'bull' else '▼'} {NAMES.get(name, name)} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
     msg = (f"4h {vname(k)} version (latest real signal)\n"
            f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n" + how)
     try:
