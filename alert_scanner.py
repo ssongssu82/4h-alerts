@@ -288,11 +288,13 @@ def scan(now=None, fetcher=fetch, send=notify):
     log(f"checked {ok}/{len(MARKETS)} markets, {len(found)} new signals")
 
 
-def test():
-    """Send the most recent real engulfing (any market, any version) as an example."""
+def test(only=None):
+    """Send the most recent real engulfing (one market or any, any version) as an example."""
     now = dt.datetime.now(CT) - dt.timedelta(minutes=DATA_DELAY_MIN)
     best = None
     for name, sym in MARKETS.items():
+        if only and name != only:
+            continue
         try:
             bars = fetch(sym)
         except Exception as e:
@@ -305,7 +307,7 @@ def test():
                 if side and (best is None or gs[i]["e"] > best[3][best[4]]["e"]):
                     best = (name, k, side, gs, i)
     if not best:
-        notify("4H alerts test", "No engulfing found in the last 15 days.", "warning", "default")
+        notify("4H alerts test", f"No {only or ''} engulfing found in the last 15 days.", "warning", "default")
         return
     name, k, side, gs, i = best
     p, g = gs[i - 1], gs[i]
@@ -328,6 +330,7 @@ def test():
 
 if __name__ == "__main__":
     if "--test" in sys.argv:
-        test()
+        m = (os.environ.get("TEST_MARKET") or "MES").strip().upper()   # test shows the latest MES signal
+        test(m if m in MARKETS else None)
     else:
         scan()
