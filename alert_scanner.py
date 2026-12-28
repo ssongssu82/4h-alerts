@@ -27,10 +27,6 @@ MARKETS = {                          # your symbol : Yahoo symbol
     "MCL": "MCL=F",   # Micro Crude Oil
     "MGC": "MGC=F",   # Micro Gold
 }
-CHARTS = {                           # tapping an alert opens this TradingView chart (30 min)
-    "MES": "CME_MINI:MES1!", "MNQ": "CME_MINI:MNQ1!", "M2K": "CME_MINI:M2K1!",
-    "MCL": "NYMEX:MCL1!", "MGC": "COMEX:MGC1!",
-}
 DATA_DELAY_MIN = 12  # Yahoo futures data is ~10 min delayed
 ALERT_WINDOW_H = 6   # only alert on 4h candles that closed in the last 6 hours
 # -------------------------------------------------------------------------
@@ -129,10 +125,11 @@ def fmt(v):
 
 
 def chart_url(name):
-    sym = CHARTS.get(name)
+    # Yahoo's chart is free with intraday bars (free TradingView only allows D/W/M on CME futures)
+    sym = MARKETS.get(name)
     if not sym:
         return None
-    return "https://www.tradingview.com/chart/?symbol=" + urllib.parse.quote(sym) + "&interval=30"
+    return "https://finance.yahoo.com/chart/" + urllib.parse.quote(sym)
 
 
 def plt_mod():
@@ -198,7 +195,7 @@ def notify(title, msg, tags="chart_with_upwards_trend", prio="high", click=None,
         headers = {"Title": hdr(title), "Message": hdr(msg), "Tags": tags,
                    "Priority": "4" if prio == "high" else "3", "Filename": fname}
         if click:
-            headers["Actions"] = "view, Open TradingView, " + click
+            headers["Actions"] = "view, Open Yahoo chart, " + click
         req = urllib.request.Request("https://ntfy.sh/" + NTFY_TOPIC, data=png, headers=headers, method="PUT")
         urllib.request.urlopen(req, timeout=30).read()
         return
