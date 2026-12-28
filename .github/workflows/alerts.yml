@@ -1,0 +1,29 @@
+name: 4H alerts
+on:
+  schedule:
+    - cron: "14 * * * 0-5"   # every hour at :14 (UTC), Sunday to Friday
+  workflow_dispatch:          # "Run workflow" button = test notification + scan
+permissions:
+  contents: write
+concurrency: alerts
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test notification
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 alert_scanner.py --test
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      - name: Scan markets
+        run: python3 alert_scanner.py
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      - name: Remember sent alerts
+        run: |
+          git config user.name "4h-alerts"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || (git commit -m "Update sent alerts" && git push)
