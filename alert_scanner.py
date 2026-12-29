@@ -4,6 +4,7 @@
 Every 30 minutes, reads 30-minute futures candles, rebuilds the 8 versions of
 the 4-hour chart (starting 17:00, 17:30, 18:00 ... 20:30 Central), and sends a
 phone notification (ntfy app) when a just-closed 4h candle is an engulfing.
+Times in the alerts are shown in Calgary time with AM/PM.
 
 No extra packages needed. Run with --test to send a test notification.
 """
@@ -36,6 +37,19 @@ ALERT_WINDOW_H = 6   # only alert on 4h candles that closed in the last 6 hours
 # -------------------------------------------------------------------------
 
 CT = ZoneInfo("America/Chicago")
+MT = dt.timezone(dt.timedelta(hours=-6))   # Calgary (Alberta Time, UTC-6 all year since Nov 2026)
+
+
+def clock(t):
+    """Calgary time like 3:30 PM."""
+    return t.astimezone(MT).strftime("%I:%M %p").lstrip("0")
+
+
+def day_clock(t):
+    """Calgary time like Mon 3:30 PM."""
+    return t.astimezone(MT).strftime("%a ") + clock(t)
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state.json")
 
@@ -75,9 +89,17 @@ def t_min(ts):
     return 0 if m < 30 else 30
 
 
-def vname(k):
+def vkey(k):
+    """Fixed ID of version k (its Central start time), used to remember sent alerts."""
     m = 17 * 60 + 30 * k
     return f"{m // 60}:{m % 60:02d}"
+
+
+def vname(k):
+    """Start time of version k in Calgary time, like 5:30 PM."""
+    m = 17 * 60 + 30 * k
+    d = dt.datetime.now(CT)
+    return clock(dt.datetime(d.year, d.month, d.day, m // 60, m % 60, tzinfo=CT))
 
 
 def group_key(t, k):
@@ -175,7 +197,7 @@ def draw_png(name, k, gs, i, side, p):
         ax.annotate("▼", (xs, g["h"]), xytext=(0, 6), textcoords="offset points", ha="center", color="#ef5350", fontsize=14)
     ticks = list(range(0, len(view), max(1, len(view) // 6)))
     ax.set_xticks(ticks)
-    ax.set_xticklabels([view[t]["s"].strftime("%a %H:%M") for t in ticks], color="#aaa", fontsize=8)
+    ax.set_xticklabels([day_clock(view[t]["s"]) for t in ticks], color="#aaa", fontsize=8)
     ax.tick_params(axis="y", colors="#aaa", labelsize=8)
     ax.yaxis.tick_right()
     for sp in ax.spines.values():
@@ -183,7 +205,7 @@ def draw_png(name, k, gs, i, side, p):
     ax.set_axisbelow(True)
     ax.grid(color="#222", linewidth=0.6)
     ax.set_xlim(-1, len(view) + 0.5)
-    ax.set_title(f"{NAMES.get(name, name)} · 4h {vname(k)} version (Central) · yellow = swept level, blue = prior body",
+    ax.set_title(f"{NAMES.get(name, name)} · 4h {vname(k)} version (Calgary time) · yellow = swept level, blue = prior body",
                  color="#ddd", fontsize=9, loc="left")
     buf = io.BytesIO()
     fig.tight_layout(); fig.savefig(buf, format="png", facecolor=fig.get_facecolor()); plt.close(fig)
@@ -251,7 +273,7 @@ def scan(now=None, fetcher=fetch, send=notify):
                 if not hit:
                     continue
                 end = g["e"] + BAR
-                key = f"{name}|{vname(k)}|{g['s'].isoformat()}"
+                key = f"{name}|{vkey(k)}|{g['s'].isoformat()}"
                 if key in sent or now - end > dt.timedelta(hours=ALERT_WINDOW_H):
                     continue
                 side = hit
@@ -262,7 +284,7 @@ def scan(now=None, fetcher=fetch, send=notify):
                 else:
                     how = f"Swept prior high {fmt(p['h'])} (to {fmt(g['h'])}), closed below prior body {fmt(min(p['o'], p['c']))}"
                 msg = (f"4h {vname(k)} version\n"
-                       f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n"
+                       f"Candle {day_clock(g['s'])}–{clock(end)} Calgary time, closed {fmt(g['c'])}\n"
                        + how)
                 found.append((key, title, msg, side, name, k, gs, i, p))
     for key, title, msg, side, name, k, gs, i, p in found:
@@ -273,7 +295,7 @@ def scan(now=None, fetcher=fetch, send=notify):
                 log("chart failed:", e)
                 png = None
             send(title, msg, "green_circle" if side == "bull" else "red_circle", "high", chart_url(name),
-                 png, f"{name}_{vname(k).replace(':', '')}.png")
+                 png, f"{name}_{vkey(k).replace(':', '')}.png")
             sent.add(key)
             st["sent"].append(key)
             log("SENT", title, "|", msg.replace("\n", " | "))
@@ -322,7 +344,7 @@ def test(only=None):
         how = f"Swept prior high {fmt(p['h'])} (to {fmt(g['h'])}), closed below prior body {fmt(min(p['o'], p['c']))}"
     title = f"TEST {'▲' if side == 'bull' else '▼'} {NAMES.get(name, name)} {'BULLISH' if side == 'bull' else 'BEARISH'} engulfing"
     msg = (f"4h {vname(k)} version (latest real signal)\n"
-           f"Candle {g['s']:%a %H:%M}–{end:%H:%M} CT closed {fmt(g['c'])}\n" + how)
+           f"Candle {day_clock(g['s'])}–{clock(end)} Calgary time, closed {fmt(g['c'])}\n" + how)
     try:
         png = draw_png(name, k, gs, i, side, p)
     except Exception as e:
