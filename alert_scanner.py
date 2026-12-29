@@ -197,12 +197,12 @@ def plt_mod():
     return plt
 
 
-def draw_png(name, k, gs, i, side, p, after=False):
+def draw_png(name, k, gs, i, side, p, after=False, fail=None):
     """Picture of this 4h version: ~36 candles, signal candle marked.
     after=True also shows the candles that came after the signal."""
     plt = plt_mod()
     n_after = min(len(gs) - 1 - i, 24) if after else 0
-    start = max(0, i - max(10, 33 - n_after))
+    start = max(0, i - (12 if fail is not None else max(10, 33 - n_after)))
     view = gs[start: i + 1 + n_after]
     fig, ax = plt.subplots(figsize=(8, 4.5), dpi=110)
     fig.patch.set_facecolor("#111418"); ax.set_facecolor("#111418")
@@ -219,6 +219,9 @@ def draw_png(name, k, gs, i, side, p, after=False):
         ax.axvspan(xs + 0.5, len(view) - 0.5, color="#ffffff", alpha=0.04)
         ax.text(xs + 0.6, 1, " after signal", transform=ax.get_xaxis_transform(),
                 color="#888", fontsize=8, va="top")
+    if fail is not None:                   # failure line = far end of the signal candle
+        ax.hlines([fail], xs - 0.4, len(view) - 0.5, colors="#ff5252", linestyles="dashed", linewidth=1.2)
+        ax.text(xs - 0.5, fail, "fail line ", color="#ff5252", fontsize=8, va="center", ha="right")
     if side is None:
         p = None
     lvl = None if p is None else p["l"] if side == "bull" else p["h"]
@@ -226,19 +229,31 @@ def draw_png(name, k, gs, i, side, p, after=False):
         body = max(p["o"], p["c"]) if side == "bull" else min(p["o"], p["c"])
         ax.hlines([lvl], xs - 1.5, xs + 0.6, colors="#ffca28", linestyles="dashed", linewidth=1)
         ax.hlines([body], xs - 1.5, xs + 0.6, colors="#90caf9", linestyles="dotted", linewidth=1)
-    for x in range(1, len(view)):          # mark every other signal in view too (smaller, faded)
+    for x in range(1, len(view)):          # mark the earlier/later signals on this chart too
         j = start + x
         if j == i or not (is_full(gs[j - 1], k) and is_full(gs[j], k)):
             continue
         sd = engulf(gs[j - 1], gs[j])
+        if not sd:
+            continue
+        later = gs[j + 1:]
+        failed = any(c["h"] > gs[j]["h"] for c in later) if sd == "bear" else any(c["l"] < gs[j]["l"] for c in later)
         if sd == "bull":
-            ax.annotate("▲", (x, gs[j]["l"]), xytext=(0, -14), textcoords="offset points", ha="center", color="#26a69a", fontsize=10, alpha=0.7)
-        elif sd == "bear":
-            ax.annotate("▼", (x, gs[j]["h"]), xytext=(0, 5), textcoords="offset points", ha="center", color="#ef5350", fontsize=10, alpha=0.7)
+            ax.annotate("▲", (x, gs[j]["l"]), xytext=(0, -14), textcoords="offset points", ha="center",
+                        color="#26a69a", fontsize=12, alpha=0.9)
+            if failed:
+                ax.annotate("failed", (x, gs[j]["l"]), xytext=(0, -24), textcoords="offset points", ha="center",
+                            color="#ff8a80", fontsize=7)
+        else:
+            ax.annotate("▼", (x, gs[j]["h"]), xytext=(0, 5), textcoords="offset points", ha="center",
+                        color="#ef5350", fontsize=12, alpha=0.9)
+            if failed:
+                ax.annotate("failed", (x, gs[j]["h"]), xytext=(0, 18), textcoords="offset points", ha="center",
+                            color="#ff8a80", fontsize=7)
     if side == "bull":
-        ax.annotate("▲", (xs, g["l"]), xytext=(0, -16), textcoords="offset points", ha="center", color="#26a69a", fontsize=14)
+        ax.annotate("▲", (xs, g["l"]), xytext=(0, -16), textcoords="offset points", ha="center", color="#26a69a", fontsize=18)
     elif side == "bear":
-        ax.annotate("▼", (xs, g["h"]), xytext=(0, 6), textcoords="offset points", ha="center", color="#ef5350", fontsize=14)
+        ax.annotate("▼", (xs, g["h"]), xytext=(0, 6), textcoords="offset points", ha="center", color="#ef5350", fontsize=18)
     ticks = list(range(0, len(view), max(1, len(view) // 6)))
     ax.set_xticks(ticks)
     ax.set_xticklabels([day_clock(view[t]["s"]) for t in ticks], color="#aaa", fontsize=8)
@@ -249,7 +264,7 @@ def draw_png(name, k, gs, i, side, p, after=False):
     ax.set_axisbelow(True)
     ax.grid(color="#222", linewidth=0.6)
     ax.set_xlim(-1, len(view) + 0.5)
-    ax.set_title(f"{NAMES.get(name, name)} · 4h {vname(k)} (Calgary time) · yellow = swept level, blue = prior body",
+    ax.set_title(f"{NAMES.get(name, name)} · 4h {vname(k)} (Calgary time) · big arrow = this signal, small = earlier signals",
                  color="#ddd", fontsize=9, loc="left")
     buf = io.BytesIO()
     fig.tight_layout(); fig.savefig(buf, format="png", facecolor=fig.get_facecolor()); plt.close(fig)
@@ -374,7 +389,8 @@ def scan(now=None, fetcher=fetch, send=notify):
                    f"Signal candle {day_clock(g0['s'])}–{clock(g0['end'])} closed {fmt(g0['c'])} "
                    f"(version{'s' if len(items) > 1 else ''} {vers})")
             try:
-                png = draw_png(name, k0, gs0, i0, side, p0, after=True)
+                png = draw_png(name, k0, gs0, i0, side, p0, after=True,
+                               fail=g0["h"] if side == "bear" else g0["l"])
             except Exception as e:
                 log("chart failed:", e)
                 png = None
