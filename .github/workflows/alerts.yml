@@ -1,8 +1,10 @@
 name: 4H alerts
 on:
   schedule:
-    - cron: "14,44 * * * 0-5"   # every 30 min at :14 and :44 (UTC), Sunday to Friday
-  workflow_dispatch:          # "Run workflow" button = test notification + scan
+    - cron: "14,44 * * * 0-5"   # GitHub's own timer (backup; it often skips runs)
+  repository_dispatch:          # outside timer (cron-job.org) sends event "scan"
+    types: [scan]
+  workflow_dispatch:            # "Run workflow" button = test notification + scan
 permissions:
   contents: write
 concurrency: alerts
@@ -22,7 +24,7 @@ jobs:
         run: python3 alert_scanner.py --test
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          TEST_MARKET: MGC   # market for the test alert: MES, MNQ, M2K, MCL or MGC
+          TEST_MARKET: MES   # market for the test alert: MES, MNQ, M2K, MCL or MGC
       - name: Scan markets
         run: python3 alert_scanner.py
         env:
