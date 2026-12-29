@@ -5,6 +5,7 @@ Every 30 minutes, reads 30-minute futures candles, rebuilds the 8 versions of
 the 4-hour chart (starting 17:00, 17:30, 18:00 ... 20:30 Central), and sends a
 phone notification (ntfy app) when a just-closed 4h candle is an engulfing.
 Times in the alerts are shown in Calgary time with AM/PM.
+Only full 4-hour candles count: short candles at the open or close are skipped.
 
 No extra packages needed. Run with --test to send a test notification.
 """
@@ -114,6 +115,17 @@ def group_end(sess, slot, k):
     end = start + dt.timedelta(minutes=30 * k if slot < 0 else 30 * k + 240 * (slot + 1))
     close = dt.datetime(sess.year, sess.month, sess.day, 16, tzinfo=CT)
     return min(end, close)
+
+
+def is_full(g, k):
+    """True if this candle is a full 4 hours: not the short piece at the 5 PM open,
+    and not the short last piece cut off by the 4 PM close."""
+    sess, slot = g["key"]
+    if slot < 0:
+        return False
+    start = dt.datetime(sess.year, sess.month, sess.day, 17, tzinfo=CT) - dt.timedelta(days=1)
+    s = start + dt.timedelta(minutes=30 * k + 240 * slot)
+    return group_end(sess, slot, k) - s == dt.timedelta(hours=4)
 
 
 def build(bars, k, now):
@@ -269,6 +281,8 @@ def scan(now=None, fetcher=fetch, send=notify):
             gs = build(bars, k, now)
             for i in range(1, len(gs)):
                 p, g = gs[i - 1], gs[i]
+                if not (is_full(p, k) and is_full(g, k)):   # skip short candles
+                    continue
                 hit = engulf(p, g)
                 if not hit:
                     continue
@@ -329,6 +343,8 @@ def test(only=None):
         for k in range(VERSIONS):
             gs = build(bars, k, now)
             for i in range(1, len(gs)):
+                if not (is_full(gs[i - 1], k) and is_full(gs[i], k)):   # skip short candles
+                    continue
                 side = engulf(gs[i - 1], gs[i])
                 if side and (best is None or gs[i]["e"] > best[3][best[4]]["e"]):
                     best = (name, k, side, gs, i)
