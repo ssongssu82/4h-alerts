@@ -7,6 +7,8 @@ phone notification (ntfy app) when a just-closed 4h candle is an engulfing.
 Times in the alerts are shown in Calgary time with AM/PM.
 Every 4h candle is 4 hours of real market time: the daily 1-hour break and the
 weekend are skipped. Candles with missing bars (holidays, data gaps) are skipped.
+Also sends a FAILED alert when price goes beyond the far end of a signal candle
+(above its high for a bearish signal, below its low for a bullish one).
 
 No extra packages needed. Run with --test to send a test notification.
 """
@@ -36,6 +38,7 @@ NAMES = {                            # full names used in the alerts
 }
 DATA_DELAY_MIN = 12  # Yahoo futures data is ~10 min delayed
 ALERT_WINDOW_H = 6   # only alert on 4h candles that closed in the last 6 hours
+FAIL_WINDOW_H = 72   # watch each signal for failure for 3 days after it closes
 # -------------------------------------------------------------------------
 
 CT = ZoneInfo("America/Chicago")
@@ -92,6 +95,7 @@ ANCHOR = dt.datetime(2026, 1, 4, 17, 0)   # a Sunday 5 PM CT open (wall clock), 
 SLOTS_DAY = 46                            # 23 trading hours x 2
 SLOTS_WEEK = 5 * SLOTS_DAY                # Sun 5 PM -> Fri 4 PM
 NEW_RULE_FROM = dt.datetime(2026, 12, 29, 10, 0, tzinfo=ZoneInfo("America/Chicago"))  # no alerts for candles before this
+FAIL_FROM = dt.datetime(2026, 12, 29, 10, 0, tzinfo=ZoneInfo("America/Chicago"))      # no failure alerts for breaks before this
 
 
 def t_min(ts):
@@ -298,6 +302,7 @@ def scan(now=None, fetcher=fetch, send=notify):
     sent = set(st["sent"])
     ok = 0
     found = []
+    fails = {}
     for name, sym in MARKETS.items():
         try:
             bars = fetcher(sym)
@@ -316,6 +321,18 @@ def scan(now=None, fetcher=fetch, send=notify):
                     continue
                 end = g["end"]
                 key = f"{name}|{vkey(k)}|{g['s'].isoformat()}"
+                # --- failure check: price goes beyond the far end of the signal candle
+                if now - end <= dt.timedelta(hours=FAIL_WINDOW_H) and "FAIL|" + key not in sent:
+                    for b in bars:
+                        if b["t"] < end or b["t"] + BAR > now:
+                            continue
+                        broke = b["h"] > g["h"] if hit == "bear" else b["l"] < g["l"]
+                        if broke:
+                            if b["t"] >= FAIL_FROM:
+                                fails.setdefault((name, hit), []).append((key, k, g, b, gs, i, p))
+                            else:
+                                sent.add("FAIL|" + key)   # failed before alerts started: don't report
+                            break
                 if key in sent or now - end > dt.timedelta(hours=ALERT_WINDOW_H) or end < NEW_RULE_FROM:
                     continue
                 side = hit
@@ -343,6 +360,31 @@ def scan(now=None, fetcher=fetch, send=notify):
             log("SENT", title, "|", msg.replace("\n", " | "))
         except Exception as e:
             log("notify failed:", e)
+    for (name, side), items in fails.items():   # one failure alert per market + direction
+        try:
+            word = "BULLISH" if side == "bull" else "BEARISH"
+            vers = ", ".join(str(k + 1) for _, k, *_ in items)
+            key0, k0, g0, b0, gs0, i0, p0 = items[0]
+            if side == "bear":
+                how = f"Price went above the signal high {fmt(g0['h'])} (to {fmt(b0['h'])})"
+            else:
+                how = f"Price went below the signal low {fmt(g0['l'])} (to {fmt(b0['l'])})"
+            title = f"✖ FAILED: {NAMES.get(name, name)} {word} signal"
+            msg = (f"{how} at {day_clock(b0['t'])}\n"
+                   f"Signal candle {day_clock(g0['s'])}–{clock(g0['end'])} closed {fmt(g0['c'])} "
+                   f"(version{'s' if len(items) > 1 else ''} {vers})")
+            try:
+                png = draw_png(name, k0, gs0, i0, side, p0, after=True)
+            except Exception as e:
+                log("chart failed:", e)
+                png = None
+            send(title, msg, "x", "high", chart_url(name), png, f"{name}_failed.png")
+            for key, *_ in items:
+                sent.add("FAIL|" + key)
+                st["sent"].append("FAIL|" + key)
+            log("SENT", title, "|", msg.replace("\n", " | "))
+        except Exception as e:
+            log("notify failed:", e)
     if ok == 0:
         st["fails"] = st.get("fails", 0) + 1
         if st["fails"] == 3:
@@ -353,7 +395,7 @@ def scan(now=None, fetcher=fetch, send=notify):
     else:
         st["fails"] = 0
     save_state(st)
-    log(f"checked {ok}/{len(MARKETS)} markets, {len(found)} new signals")
+    log(f"checked {ok}/{len(MARKETS)} markets, {len(found)} new signals, {len(fails)} failure alerts")
 
 
 def test(only=None):
