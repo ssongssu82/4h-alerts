@@ -1,17 +1,19 @@
 name: 4H alerts
 on:
   schedule:
-    - cron: "14,44 * * * 0-5"   # GitHub's own timer (backup; it often skips runs)
-  repository_dispatch:          # outside timer (cron-job.org) sends event "scan"
+    - cron: "14,44 * * * *"     # backup: restarts the scanner if it ever stops
+  repository_dispatch:          # the scanner restarts itself with this
     types: [scan]
-  workflow_dispatch:            # "Run workflow" button = test notification + scan
+  workflow_dispatch:            # "Run workflow" button = test notification + start scanner
 permissions:
   contents: write
-concurrency: alerts
+concurrency:
+  group: alerts
+  cancel-in-progress: false
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,13 +27,28 @@ jobs:
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TEST_MARKET: MES   # market for the test alert: MES, MNQ, M2K, MCL or MGC
-      - name: Scan markets
-        run: python3 alert_scanner.py
+      - name: Scan every 30 minutes (about 5.5 hours)
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-      - name: Remember sent alerts
         run: |
           git config user.name "4h-alerts"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json
-          git diff --cached --quiet || (git commit -m "Update sent alerts" && git push)
+          stop=$(( $(date +%s) + 330*60 ))
+          while true; do
+            python3 alert_scanner.py || echo "scan failed, will retry next time"
+            git add state.json
+            if ! git diff --cached --quiet; then
+              git commit -q -m "Update sent alerts"
+              git pull -q --rebase && git push -q || echo "could not save state"
+            fi
+            m=$(date -u +%-M); s=$(date -u +%-S)
+            if [ "$m" -lt 14 ]; then t=14; elif [ "$m" -lt 44 ]; then t=44; else t=74; fi
+            wait=$(( (t - m) * 60 - s ))
+            if [ $(( $(date +%s) + wait )) -ge "$stop" ]; then break; fi
+            sleep "$wait"
+          done
+      - name: Start the next scanner run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${{ github.repository }}/dispatches" -f event_type=scan
